@@ -64,12 +64,12 @@ flowchart TD
 
 ## Setup
 
-Requirements: .NET 11 SDK, an Azure OpenAI resource with a chat deployment (gpt-4.1, gpt-4o, gpt-5-mini or similar, with tool calling).
+Requirements: .NET 11 SDK, an Azure OpenAI resource with a chat deployment (gpt-5.4, gpt-6-luna, gpt-6-sol or similar, with tool calling).
 
 ```powershell
 cd src/MgmAiResort.Web
 dotnet user-secrets set "AzureOpenAI:Endpoint" "https://YOUR-RESOURCE.openai.azure.com/"
-dotnet user-secrets set "AzureOpenAI:Deployment" "gpt-4.1"
+dotnet user-secrets set "AzureOpenAI:Deployment" "gpt-5.4"
 ```
 
 Optional secrets:
