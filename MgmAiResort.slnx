@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MgmAiResort.Core/MgmAiResort.Core.csproj" />
+    <Project Path="src/MgmAiResort.Web/MgmAiResort.Web.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/MgmAiResort.MenuPdfGenerator/MgmAiResort.MenuPdfGenerator.csproj" />
+  </Folder>
+</Solution>

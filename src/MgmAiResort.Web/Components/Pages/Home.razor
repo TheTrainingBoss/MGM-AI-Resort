@@ -1,0 +1,411 @@
+﻿@page "/"
+@rendermode InteractiveServer
+@implements IDisposable
+@using System.Diagnostics
+@using Markdig
+@using MgmAiResort.Core.Agents
+@using MgmAiResort.Core.Configuration
+@using MgmAiResort.Core.Domain
+@using MgmAiResort.Core.Knowledge
+@using MgmAiResort.Core.Orchestration
+@inject ResortState State
+@inject GuestContext Guest
+@inject ActivityFeed Feed
+@inject AzureOpenAISettings AiSettings
+@inject MenuKnowledgeBase Knowledge
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+
+<PageTitle>MGM AI Resort · Multi-Agent Concierge</PageTitle>
+
+<div class="shell">
+    <header class="topbar">
+        <div class="brand">
+            <span class="logo">🦁</span>
+            <div>
+                <div class="brand-title">MGM AI RESORT</div>
+                <div class="brand-sub">Multi-agent concierge · Microsoft Agent Framework 1.29 · .NET 11</div>
+            </div>
+        </div>
+        <div class="topbar-right">
+            <div class="clock">🕒 @State.Clock.Describe()</div>
+            <div class="mode-toggle" title="Orchestration pattern">
+                <button class="@(_mode == Mode.Supervisor ? "on" : "")" @onclick="() => SetMode(Mode.Supervisor)" disabled="@_busy">Supervisor</button>
+                <button class="@(_mode == Mode.Workflow ? "on" : "")" @onclick="() => SetMode(Mode.Workflow)" disabled="@_busy">Workflow</button>
+            </div>
+        </div>
+    </header>
+
+    <div class="grid">
+        <!-- ============ LEFT: guest + scenarios ============ -->
+        <aside class="panel left">
+            <section>
+                <h3>Signed-in guest</h3>
+                <select class="guest-select" value="@_guestId" @onchange="OnGuestChanged" disabled="@_busy">
+                    <option value="">Anonymous visitor</option>
+                    @foreach (var g in State.Guests)
+                    {
+                        <option value="@g.GuestId">@g.FullName · @g.Tier</option>
+                    }
+                </select>
+                @if (Guest.Current is { } cg)
+                {
+                    var player = State.FindPlayerByGuest(cg.GuestId);
+                    <div class="guest-card tier-@cg.Tier.Replace(" ", "").ToLowerInvariant()">
+                        <div class="guest-name">@cg.FullName</div>
+                        <div class="guest-tier">@cg.Tier · @cg.LoyaltyId</div>
+                        <div>Room @cg.RoomNumber · @cg.Tower</div>
+                        <div>@cg.CheckIn.ToString("MMM d") → @cg.CheckOut.ToString("MMM d")</div>
+                        @if (player is not null && player.TripTheoToDate > 0)
+                        {
+                            <div>Trip theo @player.TripTheoToDate.ToString("C0")</div>
+                        }
+                        <div class="prefs">@string.Join(" · ", cg.Preferences)</div>
+                    </div>
+                }
+                else
+                {
+                    <div class="guest-card anon">Not signed in. Agents only share public information.</div>
+                }
+            </section>
+
+            <section>
+                <h3>Demo scenarios</h3>
+                @foreach (var s in DemoScenarios.All)
+                {
+                    <button class="scenario" @onclick="() => RunScenario(s)" disabled="@(_busy || !AiSettings.IsConfigured)" title="@s.Shows">
+                        <span class="scenario-title">@s.Title</span>
+                        <span class="scenario-guest">@GuestLabel(s.GuestId)</span>
+                        <span class="scenario-prompt">“@s.Prompt”</span>
+                    </button>
+                }
+            </section>
+
+            <section class="kb">
+                <h3>Restaurant knowledge (RAG)</h3>
+                @{ var ks = Knowledge.Status; }
+                @if (!ks.Ready)
+                {
+                    <div>⏳ Vectorizing restaurant PDFs…</div>
+                }
+                else
+                {
+                    <div>📄 @ks.Documents PDFs · @ks.Chunks chunks</div>
+                    <div>🧮 @ks.EmbeddingModel</div>
+                    @if (ks.Warning is not null) { <div class="warn">@ks.Warning</div> }
+                    <div class="pdf-links">
+                        @foreach (var r in State.Restaurants)
+                        {
+                            <a href="/menus/@r.MenuFileName" target="_blank">@r.Name</a>
+                        }
+                    </div>
+                }
+            </section>
+        </aside>
+
+        <!-- ============ CENTER: chat ============ -->
+        <main class="panel chat">
+            <div class="swarm">
+                @foreach (var d in ResortDepartments.All)
+                {
+                    var stats = AgentStats(d.AgentName);
+                    <div class="agent-tile @(stats.Active ? "active" : stats.Runs > 0 ? "used" : "")" style="--c:@d.Color" title="@d.Summary">
+                        <span class="agent-icon">@d.Icon</span>
+                        <span class="agent-name">@d.DisplayName</span>
+                        @if (stats.Runs > 0) { <span class="agent-count">@stats.Runs</span> }
+                    </div>
+                }
+            </div>
+
+            @if (!AiSettings.IsConfigured)
+            {
+                <div class="setup">
+                    <h2>Connect Azure OpenAI</h2>
+                    <p>Set your endpoint and chat deployment in dotnet user secrets, then restart:</p>
+                    <pre>cd src/MgmAiResort.Web
+dotnet user-secrets set "AzureOpenAI:Endpoint" "https://YOUR-RESOURCE.openai.azure.com/"
+dotnet user-secrets set "AzureOpenAI:Deployment" "gpt-4.1"
+dotnet user-secrets set "AzureOpenAI:EmbeddingDeployment" "text-embedding-3-small"   # optional
+dotnet user-secrets set "AzureOpenAI:ApiKey" "..."   # optional, otherwise az login / DefaultAzureCredential</pre>
+                </div>
+            }
+
+            <div class="messages" @ref="_messagesEl">
+                @if (_messages.Count == 0 && AiSettings.IsConfigured)
+                {
+                    <div class="welcome">
+                        <div class="welcome-icon">🦁</div>
+                        <h2>Welcome to MGM AI Resort</h2>
+                        <p>Ask anything about your stay. One concierge, a swarm of department agents behind it.</p>
+                    </div>
+                }
+                @foreach (var m in _messages)
+                {
+                    <div class="msg @(m.IsGuest ? "guest" : "concierge")">
+                        <div class="avatar">@(m.IsGuest ? "🧑" : "🦁")</div>
+                        <div class="bubble">
+                            @if (m.IsGuest)
+                            {
+                                @m.Text
+                            }
+                            else if (string.IsNullOrEmpty(m.Text) && m.Error is null)
+                            {
+                                <span class="typing"><i></i><i></i><i></i></span>
+                            }
+                            else
+                            {
+                                @((MarkupString)Markdown.ToHtml(m.Text, Pipeline))
+                            }
+                            @if (m.Error is not null) { <div class="error">⚠️ @m.Error</div> }
+                            @if (m.Footer is not null) { <div class="meta">@m.Footer</div> }
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <form class="composer" @onsubmit="SendAsync" @onsubmit:preventDefault>
+                <input @ref="_inputEl" @bind="_input" @bind:event="oninput" placeholder="@(AiSettings.IsConfigured ? "Ask the concierge…" : "Configure Azure OpenAI to start")" disabled="@(_busy || !AiSettings.IsConfigured)" />
+                <button type="submit" disabled="@(_busy || string.IsNullOrWhiteSpace(_input) || !AiSettings.IsConfigured)">Send</button>
+                <button type="button" class="ghost" @onclick="ResetConversation" disabled="@_busy" title="New conversation">↺</button>
+            </form>
+        </main>
+
+        <!-- ============ RIGHT: live trace ============ -->
+        <aside class="panel trace">
+            <div class="trace-head">
+                <h3>Agent swarm activity</h3>
+                <label><input type="checkbox" @bind="_showToolResults" /> tool results</label>
+            </div>
+            <div class="trace-sub">@CurrentOrchestrator?.Description</div>
+            <div class="trace-list" @ref="_traceEl">
+                @foreach (var e in _events)
+                {
+                    if (!_showToolResults && e.Kind == TraceKind.ToolResult) continue;
+                    var info = ResortDepartments.Find(e.Agent);
+                    <div class="ev k-@e.Kind.ToString().ToLowerInvariant()" style="--c:@info.Color; --d:@Math.Max(0, e.Depth - (e.Kind is TraceKind.Question or TraceKind.Answer ? 0 : 1))">
+                        <div class="ev-line">
+                            <span class="ev-icon">@KindIcon(e.Kind)</span>
+                            <span class="chip">@info.Icon @info.DisplayName</span>
+                            <span class="ev-title">@EventTitle(e)</span>
+                            @if (e.Duration is { } dur) { <span class="ev-dur">@FormatDuration(dur)</span> }
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(e.Detail) && e.Kind != TraceKind.AgentStarted)
+                        {
+                            @if (e.Kind is TraceKind.ToolResult or TraceKind.DelegationResult or TraceKind.Plan)
+                            {
+                                <details><summary>@Preview(e.Detail)</summary><pre>@e.Detail</pre></details>
+                            }
+                            else
+                            {
+                                <div class="ev-detail">@e.Detail</div>
+                            }
+                        }
+                    </div>
+                }
+            </div>
+        </aside>
+    </div>
+</div>
+
+@code {
+    private enum Mode { Supervisor, Workflow }
+
+    private sealed class ChatMessage
+    {
+        public bool IsGuest { get; init; }
+        public string Text { get; set; } = string.Empty;
+        public string? Error { get; set; }
+        public string? Footer { get; set; }
+    }
+
+    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().DisableHtml().Build();
+
+    private readonly List<ChatMessage> _messages = [];
+    private readonly List<TraceEvent> _events = [];
+    private int _turnStart;
+    private Mode _mode = Mode.Supervisor;
+    private string _guestId = "G-1001";
+    private string _input = string.Empty;
+    private bool _busy;
+    private bool _showToolResults = true;
+    private ElementReference _messagesEl;
+    private ElementReference _traceEl;
+    private ElementReference _inputEl;
+    private CancellationTokenSource? _cts;
+
+    private IResortOrchestrator? CurrentOrchestrator => !AiSettings.IsConfigured
+        ? null
+        : _mode == Mode.Supervisor
+            ? Services.GetRequiredService<SupervisorOrchestrator>()
+            : Services.GetRequiredService<WorkflowOrchestrator>();
+
+    protected override void OnInitialized()
+    {
+        Guest.Current = State.FindGuest(_guestId);
+        Feed.Published += OnActivity;
+        _ = Knowledge.Ready.ContinueWith(_ => InvokeAsync(StateHasChanged), TaskScheduler.Default);
+    }
+
+    private void OnActivity(TraceEvent e) => _ = InvokeAsync(() =>
+    {
+        _events.Add(e);
+        StateHasChanged();
+    });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await JS.InvokeVoidAsync("mgm.scrollToBottom", _messagesEl);
+        await JS.InvokeVoidAsync("mgm.scrollToBottom", _traceEl);
+    }
+
+    private async Task SendAsync()
+    {
+        var text = _input.Trim();
+        if (text.Length == 0 || _busy || CurrentOrchestrator is not { } orchestrator) return;
+
+        _input = string.Empty;
+        _busy = true;
+        _turnStart = _events.Count;
+        _messages.Add(new ChatMessage { IsGuest = true, Text = text });
+        var reply = new ChatMessage();
+        _messages.Add(reply);
+        StateHasChanged();
+
+        _cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var lastRender = Stopwatch.StartNew();
+            await foreach (var chunk in orchestrator.AskAsync(text, _cts.Token))
+            {
+                reply.Text += chunk;
+                if (lastRender.ElapsedMilliseconds > 60)
+                {
+                    StateHasChanged();
+                    await Task.Yield();
+                    lastRender.Restart();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            reply.Error = Explain(ex);
+        }
+        finally
+        {
+            sw.Stop();
+            var turn = _events.Skip(_turnStart).ToList();
+            var agentsUsed = turn.Where(e => e.Kind == TraceKind.AgentStarted).Select(e => e.Agent).Distinct().Count();
+            var tools = turn.Count(e => e.Kind == TraceKind.ToolCall);
+            var delegations = turn.Count(e => e.Kind == TraceKind.Delegation);
+            reply.Footer = $"{(_mode == Mode.Supervisor ? "Supervisor" : "Workflow")} · {agentsUsed} agents · {delegations} delegations · {tools} tool calls · {sw.Elapsed.TotalSeconds:F1}s";
+            _busy = false;
+            StateHasChanged();
+            await JS.InvokeVoidAsync("mgm.focus", _inputEl);
+        }
+    }
+
+    private async Task RunScenario(DemoScenario scenario)
+    {
+        if (_busy) return;
+        if (scenario.GuestId != _guestId)
+        {
+            SwitchGuest(scenario.GuestId);
+        }
+
+        _input = scenario.Prompt;
+        await SendAsync();
+    }
+
+    private void OnGuestChanged(ChangeEventArgs e) => SwitchGuest(e.Value?.ToString() ?? string.Empty);
+
+    private void SwitchGuest(string guestId)
+    {
+        _guestId = guestId;
+        Guest.Current = string.IsNullOrEmpty(guestId) ? null : State.FindGuest(guestId);
+        ResetConversation();
+    }
+
+    private void SetMode(Mode mode)
+    {
+        if (_mode == mode) return;
+        _mode = mode;
+        ResetConversation();
+    }
+
+    private void ResetConversation()
+    {
+        if (AiSettings.IsConfigured)
+        {
+            Services.GetRequiredService<SupervisorOrchestrator>().Reset();
+            Services.GetRequiredService<WorkflowOrchestrator>().Reset();
+        }
+
+        _messages.Clear();
+        _events.Clear();
+        Feed.Clear();
+        _turnStart = 0;
+    }
+
+    private (bool Active, int Runs) AgentStats(string agentName)
+    {
+        var turn = _events.Skip(_turnStart).Where(e => e.Agent == agentName).ToList();
+        var started = turn.Count(e => e.Kind == TraceKind.AgentStarted);
+        var finished = turn.Count(e => e.Kind is TraceKind.AgentCompleted || (e.Kind == TraceKind.Error && e.Title == "failed"));
+        return (_busy && started > finished, started);
+    }
+
+    private string GuestLabel(string guestId) => State.FindGuest(guestId) is { } g ? $"as {g.FirstName} · {g.Tier}" : "as anonymous visitor";
+
+    private static string KindIcon(TraceKind kind) => kind switch
+    {
+        TraceKind.Question => "💬",
+        TraceKind.Plan => "🗺️",
+        TraceKind.AgentStarted => "▶",
+        TraceKind.AgentCompleted => "✓",
+        TraceKind.Delegation => "➜",
+        TraceKind.DelegationResult => "⮐",
+        TraceKind.ToolCall => "🔧",
+        TraceKind.ToolResult => "↩",
+        TraceKind.WorkflowStep => "⬢",
+        TraceKind.Answer => "✨",
+        TraceKind.Error => "⚠️",
+        _ => "•",
+    };
+
+    private static string EventTitle(TraceEvent e) => e.Kind switch
+    {
+        TraceKind.Question => "Guest asked",
+        TraceKind.Delegation => $"asks {ResortDepartments.Find(e.Title).DisplayName}",
+        TraceKind.DelegationResult => $"got answer from {ResortDepartments.Find(e.Title).DisplayName}",
+        TraceKind.ToolCall => $"{e.Title}()",
+        TraceKind.ToolResult => $"{e.Title} returned",
+        TraceKind.WorkflowStep => $"executor “{e.Agent}” invoked",
+        TraceKind.Answer => "final answer",
+        _ => e.Title,
+    };
+
+    private static string Preview(string text)
+    {
+        var flat = text.Replace('\n', ' ').Replace("  ", " ");
+        return flat.Length > 110 ? flat[..110] + "…" : flat;
+    }
+
+    private static string FormatDuration(TimeSpan d) => d.TotalSeconds >= 1 ? $"{d.TotalSeconds:F1}s" : $"{d.TotalMilliseconds:F0}ms";
+
+    private static string Explain(Exception ex) => ex switch
+    {
+        OperationCanceledException => "The request timed out.",
+        Azure.Identity.AuthenticationFailedException => $"Azure sign-in failed. Run 'az login' or set AzureOpenAI:ApiKey. ({ex.Message})",
+        System.ClientModel.ClientResultException cre when cre.Status is 401 or 403 => $"Azure OpenAI rejected the credentials ({cre.Status}). Check the API key or your role assignment (Cognitive Services OpenAI User).",
+        System.ClientModel.ClientResultException cre when cre.Status == 404 => $"Deployment not found (404). Check AzureOpenAI:Deployment and the endpoint. ({cre.Message})",
+        System.ClientModel.ClientResultException cre when cre.Status == 429 => "Azure OpenAI rate limit hit (429). Wait a moment and try again.",
+        _ => $"{ex.GetType().Name}: {ex.Message}",
+    };
+
+    public void Dispose()
+    {
+        Feed.Published -= OnActivity;
+        _cts?.Cancel();
+    }
+}

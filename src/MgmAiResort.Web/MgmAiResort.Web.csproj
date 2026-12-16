@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+    <!-- dotnet user-secrets set "AzureOpenAI:Endpoint" "https://..." (see README) -->
+    <UserSecretsId>mgm-ai-resort-demo</UserSecretsId>
+    <NoWarn>$(NoWarn);MEAI001;MAAI001;OPENAI001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MgmAiResort.Core\MgmAiResort.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.6.0" />
+  </ItemGroup>
+
+  <!-- Ship the restaurant PDFs next to the app; they are vectorized at startup. -->
+  <ItemGroup>
+    <None Include="..\..\data\menus\*.pdf" Link="data\menus\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,26 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>MgmAiResort.Core</RootNamespace>
+    <NoWarn>$(NoWarn);MEAI001;MAAI001;OPENAI001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Microsoft Agent Framework -->
+    <PackageReference Include="Microsoft.Agents.AI" Version="1.29.0" />
+    <PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.29.0" />
+    <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="1.29.0" />
+
+    <!-- Azure OpenAI (via the OpenAI SDK pointed at the Azure /openai/v1 endpoint) -->
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+
+    <!-- PDF text extraction and vector math for the restaurant knowledge base -->
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <PackageReference Include="System.Numerics.Tensors" Version="11.0.0" />
+
+  </ItemGroup>
+
+</Project>
